@@ -4,7 +4,7 @@ A customer support agent for an online store. It looks up orders, checks stock a
 
 Built with **Next.js 16, TypeScript, MongoDB and Google Gemini function calling**.
 
-**👤 Author:** [Muhammad Usama Shoaib](https://m-usamashoaib.github.io)
+**🔗 Live demo:** [aisle-gamma-ruby.vercel.app](https://aisle-gamma-ruby.vercel.app) · **👤 Author:** [Muhammad Usama Shoaib](https://m-usamashoaib.github.io)
 
 ![Next.js](https://img.shields.io/badge/Next.js-16-black) ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178c6) ![MongoDB](https://img.shields.io/badge/MongoDB-Atlas-47a248) ![Gemini](https://img.shields.io/badge/Google-Gemini%20function%20calling-4285f4) ![License](https://img.shields.io/badge/license-MIT-blue)
 
