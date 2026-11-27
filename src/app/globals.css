@@ -1,0 +1,53 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+
+  --color-ink: #1c1917;
+  --color-muted: #78716c;
+  --color-paper: #faf8f5;
+  --color-line: #e8e2d9;
+  --color-line-strong: #d6cec2;
+  /* the store's brand colour */
+  --color-accent: #9a3412;
+  --color-accent-strong: #7c2d12;
+  --color-accent-soft: #fbefe6;
+  /* everything the agent does behind the scenes */
+  --color-agent: #4338ca;
+  --color-agent-soft: #eef0fe;
+  --color-ok: #15803d;
+  --color-ok-soft: #e9f6ee;
+  --color-warn: #b45309;
+  --color-warn-soft: #fdf4e3;
+  --color-bad: #b91c1c;
+  --color-bad-soft: #fdeceb;
+}
+
+html {
+  color-scheme: light;
+}
+
+body {
+  font-family: var(--font-sans), system-ui, sans-serif;
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0.2;
+  }
+}
+.typing span {
+  animation: blink 1.2s infinite;
+}
+.typing span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+.typing span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+@media (prefers-reduced-motion: reduce) {
+  .typing span {
+    animation: none;
+  }
+}
