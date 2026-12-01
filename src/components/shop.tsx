@@ -67,6 +67,8 @@ export function Shop({ githubUrl }: { githubUrl: string }) {
 
   const updateSandbox = (next: PublicSandbox) => {
     setSandbox((before) => {
+      // A reply can finish after a Confirm it didn't know about; keep the newer copy.
+      if (before && next.version < before.version) return before;
       flashChanges(before, next);
       return next;
     });

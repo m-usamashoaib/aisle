@@ -29,10 +29,11 @@ The **Store owner view** (`/admin`) shows what a support team would watch: ticke
 - **Tool-using agent:** nine tools (product search, product details, orders, policies, return, exchange, cancel, hand off to a human) with Gemini function calling, looping until it can answer
 - **Human in the loop:** write tools never change anything. They create a pending request; only the customer's Confirm button runs it, and the store rules are checked again at that moment
 - **Rules in code, not in the prompt:** return windows, final-sale items, stock and "only your own orders" are plain functions shared by the tools and the confirm endpoint, with unit tests
-- **Private by design:** another customer's order is indistinguishable from a missing one, so the agent can't leak it even if asked cleverly
+- **Order privacy at the tool level:** the tools only ever load the signed-in customer's orders, and another customer's order gives the model the same answer as one that doesn't exist. Tests check this for every order tool
+- **Each request is answered exactly once:** confirmations are versioned compare-and-swap writes, so double clicks, two tabs, or a Confirm pressed while the agent is still replying can't run an action twice or get lost
 - **Visible reasoning steps:** each answer shows the tools the agent called and what they returned (toggleable)
 - **Streaming:** tool calls, confirmation cards and the answer stream to the browser over NDJSON
-- **Evals:** `npm run eval` runs ten scripted customer messages against the real model and checks what the agent *did* (which tools, which proposals, what it refused), not just what it said
+- **Evals:** `npm run eval` runs ten scripted customer messages against the real model and checks what the agent *did* (which tools, which proposals, what it refused) as well as what it said. Last run on 1 December 2026: 10/10 in three runs out of three. Model answers vary, so treat it as a regression check rather than a guarantee
 - **Free-tier friendly:** daily caps per visitor and for the whole demo, retries that honour Gemini's `retryDelay`, and a step limit per message; each visitor's store and chats are deleted after 24 hours
 
 ## How it works
@@ -61,7 +62,9 @@ Design choices worth calling out:
 
 - **The model proposes, code disposes.** Prompts are guidance; anything with consequences (refunds, stock, cancellations) runs in a separate endpoint the model can't call.
 - **Exact history, including thought signatures.** The model's turns are stored as they arrived, so Gemini gets its own function calls and thought signatures back unchanged on the next request. Old turns are trimmed only at a customer message, so a function call is never separated from its result.
-- **A failed turn is rolled back** from the model's history, so a half-finished tool call can't break the next message.
+- **Compare-and-swap instead of last write wins.** Each change is applied to a fresh copy of the visitor's store, rules included, and saved only if the version hasn't moved; otherwise it's applied again to the newer copy. The pending check, the rules and the action are saved together or not at all.
+- **Saved before it's shown.** Requests and chat events are stored as they happen, so a card on screen can be confirmed before the reply has finished. A conversation answers one message at a time, and a decision made mid-reply is kept for the agent's next turn.
+- **A failed turn never reaches the model's history**, so a half-finished tool call can't break the next message.
 - **Tool arguments are validated with Zod** before anything runs, and the same schemas generate the JSON Schema Gemini sees.
 
 ## Tech stack
@@ -81,6 +84,9 @@ src/
   lib/agent/tools.ts        tool definitions, Zod schemas, proposals
   lib/agent/prompt.ts       system prompt
   lib/store/rules.ts        store rules and actions (unit tested)
+  lib/store/decide.ts       confirming or declining a request (unit tested)
+  lib/store/cas.ts          compare-and-swap updates
+  lib/conversations.ts      transcript, notes and the one-reply-at-a-time lock
   lib/store/catalog.ts      demo catalog
   lib/store/seed.ts         demo orders, one scenario each
 scripts/
@@ -104,7 +110,8 @@ npm run dev                    # http://localhost:3000
 | Command | What it does |
 |---|---|
 | `npm run dev` | Start the dev server |
-| `npm test` | Unit tests for the store rules |
+| `npm test` | Unit tests: store rules, concurrent confirmations, tool privacy |
+| `npm run test:db` | The same races against a real MongoDB, in a separate `aisle_test` database |
 | `npm run eval` | Run the agent against scripted customer messages (uses the API) |
 | `npm run typecheck` | Generate route types and run `tsc` |
 | `npm run db:setup` | Create TTL and lookup indexes |

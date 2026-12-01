@@ -77,6 +77,7 @@ export function seedSandbox(visitor: string, now = Date.now(), retentionHours = 
 
   return {
     _id: visitor,
+    version: now,
     customer: { name: "Sam Rivera", email: "sam.rivera@example.com" },
     orders,
     stock: initialStock(),

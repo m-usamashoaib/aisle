@@ -8,9 +8,10 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
-    "test": "tsx --test src/lib/**/*.test.ts",
+    "test": "tsx --conditions=react-server --test src/lib/**/*.test.ts",
     "db:setup": "tsx --env-file=.env.local --conditions=react-server scripts/setup-db.ts",
-    "eval": "tsx --env-file=.env.local --conditions=react-server scripts/eval.ts"
+    "eval": "tsx --env-file=.env.local --conditions=react-server scripts/eval.ts",
+    "test:db": "tsx --env-file=.env.local --conditions=react-server --test src/lib/concurrency.dbtest.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

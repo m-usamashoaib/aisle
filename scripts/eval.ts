@@ -5,7 +5,7 @@
 
 import type { ChatEvent } from "../src/lib/agent/events";
 import { runAgent } from "../src/lib/agent/run";
-import type { Conversation } from "../src/lib/db";
+import { memoryStore } from "../src/lib/store/cas";
 import { seedSandbox } from "../src/lib/store/seed";
 import type { Proposal, Sandbox } from "../src/lib/store/types";
 
@@ -82,23 +82,17 @@ const SCENARIOS: Scenario[] = [
 ];
 
 async function run(s: Scenario): Promise<Result> {
-  const sb = seedSandbox("eval");
-  const conversation: Conversation = {
-    _id: "eval",
-    visitor: "eval",
+  const store = memoryStore(seedSandbox("eval"));
+  const ev: ChatEvent[] = [];
+  const stream = runAgent({
+    store,
+    conversationId: "eval",
     history: [],
-    events: [],
-    notes: [],
     usage: { modelCalls: 0, inputTokens: 0, outputTokens: 0 },
-    createdAt: new Date(),
-    updatedAt: new Date(),
-    expiresAt: new Date(),
-  };
-  const stream = runAgent({ sb, conversation, userParts: [{ text: s.message }] });
-  while (!(await stream.next()).done) {
-    // drain the stream; the conversation and sandbox record what happened
-  }
-  const ev = conversation.events;
+    userParts: [{ text: s.message }],
+  });
+  for await (const m of stream) if (m.type === "event") ev.push(m.event);
+  const sb = await store.read();
   return {
     reply: ev.filter((e) => e.type === "assistant").map((e) => (e as { text: string }).text).join("\n"),
     tools: ev.filter((e): e is Extract<ChatEvent, { type: "tool" }> => e.type === "tool"),

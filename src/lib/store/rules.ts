@@ -86,8 +86,8 @@ export function productDetails(stock: Record<string, number>, productId: string)
 
 /* ---------------- Eligibility ---------------- */
 
-/** Why an item can't be returned, or null if it can. */
-export function returnBlocker(order: Order, item: OrderItem, now: number): string | null {
+/** What rules out both a return and an exchange, or null. */
+function itemBlocker(order: Order, item: OrderItem, now: number): string | null {
   if (findProduct(item.productId)?.finalSale) return "Final-sale items can't be returned.";
   if (item.status !== "ok") return `This item already has a ${item.status.replace("_", " ")}.`;
   if (order.status === "processing") return "The order hasn't shipped yet; cancel it instead.";
@@ -100,6 +100,19 @@ export function returnBlocker(order: Order, item: OrderItem, now: number): strin
   return null;
 }
 
+/** Why an item can't be returned, or null if it can. */
+export function returnBlocker(order: Order, item: OrderItem, now: number): string | null {
+  return (
+    itemBlocker(order, item, now) ??
+    (order.status === "shipped" ? "It hasn't been delivered yet. It can be returned once it arrives." : null)
+  );
+}
+
+/** Why an item can't be exchanged for anything at all, or null. Orders in transit can be exchanged. */
+export function exchangeItemBlocker(order: Order, item: OrderItem, now: number): string | null {
+  return itemBlocker(order, item, now)?.replace("be returned", "be exchanged") ?? null;
+}
+
 /** Why an item can't be exchanged for the given variant, or null if it can. */
 export function exchangeBlocker(
   order: Order,
@@ -109,8 +122,8 @@ export function exchangeBlocker(
   stock: Record<string, number>,
   now: number,
 ): string | null {
-  const base = returnBlocker(order, item, now);
-  if (base) return base.replace("returned", "exchanged");
+  const base = exchangeItemBlocker(order, item, now);
+  if (base) return base;
   const p = findProduct(item.productId)!;
   const c = p.colors.find((x) => x.toLowerCase() === color.toLowerCase());
   const s = p.sizes.find((x) => x.toLowerCase() === size.toLowerCase());
@@ -142,7 +155,8 @@ export function orderForAgent(order: Order, now: number) {
     can_cancel: cancelBlocker(order) === null,
     cancel_blocked_because: cancelBlocker(order) ?? undefined,
     items: order.items.map((it) => {
-      const blocker = returnBlocker(order, it, now);
+      const noReturn = returnBlocker(order, it, now);
+      const noExchange = exchangeItemBlocker(order, it, now);
       return {
         item_id: it.id,
         product_id: it.productId,
@@ -152,8 +166,10 @@ export function orderForAgent(order: Order, now: number) {
         price_usd: it.price,
         status: it.status,
         exchange_to: it.exchangeTo,
-        can_return_or_exchange: blocker === null,
-        blocked_because: blocker ?? undefined,
+        can_return: noReturn === null,
+        return_blocked_because: noReturn ?? undefined,
+        can_exchange: noExchange === null,
+        exchange_blocked_because: noExchange ?? undefined,
       };
     }),
   };
@@ -166,7 +182,8 @@ type Outcome = { ok: true; message: string } | { ok: false; message: string };
 export function applyReturn(sb: Sandbox, p: ReturnPayload, now: number): Outcome {
   const order = myOrder(sb, p.orderNumber);
   if (!order) return { ok: false, message: `Order #${p.orderNumber} wasn't found.` };
-  const items = p.itemIds.map((id) => order.items.find((it) => it.id === id));
+  // An item listed twice is still one item, and one refund.
+  const items = [...new Set(p.itemIds)].map((id) => order.items.find((it) => it.id === id));
   if (items.some((it) => !it)) return { ok: false, message: "One of those items isn't on the order." };
   for (const it of items as OrderItem[]) {
     const blocker = returnBlocker(order, it, now);

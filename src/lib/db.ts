@@ -15,6 +15,8 @@ export type Conversation = {
   /** [Store update] notes about confirmed or declined actions, sent with the next customer message. */
   notes: string[];
   usage: { modelCalls: number; inputTokens: number; outputTokens: number };
+  /** Set while a reply is being written, so only one message is answered at a time. */
+  busy?: { token: string; until: Date };
   createdAt: Date;
   updatedAt: Date;
   expiresAt: Date;

@@ -1,10 +1,10 @@
 import { z } from "zod";
 import type { ChatEvent, StreamMessage } from "@/lib/agent/events";
 import { runAgent } from "@/lib/agent/run";
-import { findConversation, newConversation, saveConversation } from "@/lib/conversations";
+import { abandonTurn, appendEvent, claimTurn, finishTurn, startConversation, type Turn } from "@/lib/conversations";
 import { friendlyError } from "@/lib/gemini";
 import { consume, LimitError } from "@/lib/limits";
-import { getSandbox, publicSandbox, saveSandbox } from "@/lib/sandbox";
+import { getSandbox, publicSandbox, sandboxStore } from "@/lib/sandbox";
 import { visitorId } from "@/lib/visitor";
 
 export const maxDuration = 60;
@@ -14,30 +14,28 @@ const Body = z.object({
   conversationId: z.string().uuid().optional(),
 });
 
+const uid = () => crypto.randomUUID().slice(0, 8);
+
 export async function POST(request: Request) {
   const visitor = await visitorId();
   const parsed = Body.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: "Send a message of up to 1,000 characters." }, { status: 400 });
   const { message, conversationId } = parsed.data;
 
+  const claimed = conversationId ? await claimTurn(visitor, conversationId) : null;
+  if (claimed === "busy")
+    return Response.json({ error: "The assistant is still answering your last message. Give it a moment." }, { status: 409 });
+
+  let turn: Turn;
   try {
     await consume("message", visitor);
+    turn = claimed ?? (await startConversation(visitor));
   } catch (err) {
+    if (claimed) await abandonTurn(claimed);
     if (err instanceof LimitError) return Response.json({ error: err.message }, { status: 429 });
     throw err;
   }
-
-  const sb = await getSandbox(visitor);
-  const conversation =
-    (conversationId && (await findConversation(visitor, conversationId))) || newConversation(visitor);
-
-  const userEvent: ChatEvent = { type: "user", id: crypto.randomUUID().slice(0, 8), text: message, at: new Date().toISOString() };
-  conversation.events.push(userEvent);
-  // Tell the model what the customer confirmed or declined since their last message.
-  const notes = conversation.notes;
-  const userParts = [...notes.map((text) => ({ text })), { text: message }];
-  conversation.notes = [];
-  const historyLength = conversation.history.length;
+  const { conversation } = turn;
 
   const encoder = new TextEncoder();
   const body = new ReadableStream<Uint8Array>({
@@ -49,19 +47,38 @@ export async function POST(request: Request) {
           // The visitor closed the tab; keep going so the conversation is still saved.
         }
       };
+      const history = [...conversation.history];
+      const usage = { ...conversation.usage };
+      const usedNotes = conversation.notes;
       try {
-        for await (const m of runAgent({ sb, conversation, userParts })) send(m);
+        await appendEvent(conversation._id, { type: "user", id: uid(), text: message, at: new Date().toISOString() });
+        const stream = runAgent({
+          store: sandboxStore(visitor),
+          conversationId: conversation._id,
+          history,
+          usage,
+          // Tell the model what the customer confirmed or declined since their last message.
+          userParts: [...usedNotes.map((text) => ({ text })), { text: message }],
+        });
+        for await (const m of stream) {
+          // Saved before it's shown: anything on screen can already be acted on.
+          if (m.type === "event") await appendEvent(conversation._id, m.event);
+          send(m);
+        }
+        await finishTurn(turn, { history, usedNotes, usage });
       } catch (err) {
-        // A half-finished turn (say, a function call with no response) would break the
-        // next request, so drop this turn from the model's history and keep the notes.
-        conversation.history.length = historyLength;
-        conversation.notes = notes;
+        // A half-finished turn (say, a function call with no response) would break the next
+        // request, so its history isn't saved and its notes are kept for the next message.
         const { message: text } = friendlyError(err);
-        conversation.events.push({ type: "assistant", id: crypto.randomUUID().slice(0, 8), text });
+        const event: ChatEvent = { type: "assistant", id: uid(), text };
+        await Promise.allSettled([appendEvent(conversation._id, event), abandonTurn(turn, usage)]);
         send({ type: "error", message: text });
       }
-      await Promise.all([saveSandbox(sb), saveConversation(conversation)]);
-      send({ type: "state", sandbox: publicSandbox(sb) });
+      try {
+        send({ type: "state", sandbox: publicSandbox(await getSandbox(visitor)) });
+      } catch (err) {
+        console.error(err);
+      }
       send({ type: "done", conversationId: conversation._id });
       try {
         controller.close();

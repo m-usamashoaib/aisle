@@ -9,11 +9,10 @@ import {
 import { config } from "../config";
 import type { Conversation } from "../db";
 import { gemini, withRetry } from "../gemini";
-import { logActivity } from "../sandbox";
-import type { Sandbox } from "../store/types";
+import type { SandboxStore } from "../store/cas";
 import type { ChatEvent, StreamMessage } from "./events";
 import { systemPrompt } from "./prompt";
-import { FUNCTION_DECLARATIONS, runTool } from "./tools";
+import { FUNCTION_DECLARATIONS, isWriteTool, runTool, type ToolOutcome } from "./tools";
 
 const uid = () => crypto.randomUUID().slice(0, 8);
 
@@ -49,9 +48,29 @@ function compactParts(parts: Part[]): Part[] {
   return out;
 }
 
+/**
+ * Runs one tool. Reads see the store as it is now; tools that add a request or a ticket
+ * run inside an atomic update, so they never overwrite a change made during the reply.
+ */
+async function callTool(store: SandboxStore, conversationId: string, now: number, call: FunctionCall): Promise<ToolOutcome> {
+  const name = call.name!;
+  if (!isWriteTool(name)) return runTool(name, call.args, { sb: await store.read(), now, conversationId });
+  return store.update((sb) => {
+    const outcome = runTool(name, call.args, { sb, now, conversationId });
+    const log = (text: string) => sb.activity.push({ at: new Date(now).toISOString(), text });
+    if (outcome.proposal) log(`Agent proposed: ${outcome.proposal.title}.`);
+    if (outcome.ticket) log(`Handed off to a human: ticket ${outcome.ticket.id}.`);
+    return { save: Boolean(outcome.proposal ?? outcome.ticket), value: outcome };
+  });
+}
+
 type RunInput = {
-  sb: Sandbox;
-  conversation: Conversation;
+  store: SandboxStore;
+  conversationId: string;
+  /** The model's view of the conversation so far. Extended in place. */
+  history: Content[];
+  /** Token counts for the conversation. Updated in place. */
+  usage: Conversation["usage"];
   /** Notes about confirmed or declined actions since the last message, then the customer's message. */
   userParts: Part[];
   now?: number;
@@ -60,12 +79,18 @@ type RunInput = {
 /**
  * One customer message through the agent loop: call the model, run the tools it asks
  * for, feed the results back, and repeat until it answers in text (or the step limit).
- * Yields stream messages as it goes and updates the sandbox and conversation in place.
+ * Requests and tickets are saved to the store before they're yielded.
  */
-export async function* runAgent({ sb, conversation, userParts, now = Date.now() }: RunInput): AsyncGenerator<StreamMessage> {
-  const history = conversation.history;
+export async function* runAgent({
+  store,
+  conversationId,
+  history,
+  usage: totals,
+  userParts,
+  now = Date.now(),
+}: RunInput): AsyncGenerator<StreamMessage> {
   history.push({ role: "user", parts: userParts });
-  const ctx = { sb, now, conversationId: conversation._id };
+  const customerName = (await store.read()).customer.name;
 
   for (let step = 0; step < config.maxSteps; step++) {
     const lastStep = step === config.maxSteps - 1;
@@ -74,7 +99,7 @@ export async function* runAgent({ sb, conversation, userParts, now = Date.now() 
         model: config.chatModel,
         contents: trimHistory(history),
         config: {
-          systemInstruction: systemPrompt(sb.customer.name, now),
+          systemInstruction: systemPrompt(customerName, now),
           tools: [{ functionDeclarations: FUNCTION_DECLARATIONS }],
           // On the last step the model has to answer with what it has.
           toolConfig: lastStep ? { functionCallingConfig: { mode: FunctionCallingConfigMode.NONE } } : undefined,
@@ -98,15 +123,13 @@ export async function* runAgent({ sb, conversation, userParts, now = Date.now() 
       // Each streamed chunk carries the running totals; the last one is the full count.
       if (chunk.usageMetadata) usage = chunk.usageMetadata;
     }
-    conversation.usage.modelCalls += 1;
-    conversation.usage.inputTokens += usage?.promptTokenCount ?? 0;
-    conversation.usage.outputTokens += (usage?.candidatesTokenCount ?? 0) + (usage?.thoughtsTokenCount ?? 0);
+    totals.modelCalls += 1;
+    totals.inputTokens += usage?.promptTokenCount ?? 0;
+    totals.outputTokens += (usage?.candidatesTokenCount ?? 0) + (usage?.thoughtsTokenCount ?? 0);
 
     history.push({ role: "model", parts: compactParts(parts) });
     if (text.trim()) {
-      const event: ChatEvent = { type: "assistant", id: textId, text: text.trim() };
-      conversation.events.push(event);
-      yield { type: "event", event };
+      yield { type: "event", event: { type: "assistant", id: textId, text: text.trim() } };
     }
 
     const calls = parts.map((p) => p.functionCall).filter((c): c is FunctionCall => !!c?.name);
@@ -117,7 +140,6 @@ export async function* runAgent({ sb, conversation, userParts, now = Date.now() 
           id: uid(),
           text: "Sorry, I couldn't put an answer together. Could you try asking that another way?",
         };
-        conversation.events.push(event);
         yield { type: "event", event };
       }
       return;
@@ -125,7 +147,7 @@ export async function* runAgent({ sb, conversation, userParts, now = Date.now() 
 
     const responses: Part[] = [];
     for (const call of calls) {
-      const outcome = runTool(call.name!, call.args, ctx);
+      const outcome = await callTool(store, conversationId, now, call);
       const toolEvent: ChatEvent = {
         type: "tool",
         id: uid(),
@@ -134,19 +156,14 @@ export async function* runAgent({ sb, conversation, userParts, now = Date.now() 
         ok: outcome.ok,
         summary: outcome.summary,
       };
-      conversation.events.push(toolEvent);
       yield { type: "event", event: toolEvent };
 
       if (outcome.proposal) {
         const event: ChatEvent = { type: "proposal", id: uid(), proposalId: outcome.proposal.id };
-        conversation.events.push(event);
-        logActivity(sb, `Agent proposed: ${outcome.proposal.title}.`);
         yield { type: "event", event, proposal: outcome.proposal };
       }
       if (outcome.ticket) {
         const event: ChatEvent = { type: "handoff", id: uid(), ticket: outcome.ticket };
-        conversation.events.push(event);
-        logActivity(sb, `Handed off to a human: ticket ${outcome.ticket.id}.`);
         yield { type: "event", event };
       }
       responses.push({ functionResponse: { id: call.id, name: call.name, response: outcome.result } });

@@ -70,6 +70,8 @@ export type Activity = { at: string; text: string };
 
 export type Sandbox = {
   _id: string; // visitor id
+  /** Increases with every saved change; see store/cas.ts. */
+  version: number;
   customer: { name: string; email: string };
   orders: Order[];
   stock: Record<string, number>;
@@ -82,6 +84,8 @@ export type Sandbox = {
 
 /** What the browser receives: no stock table, no other customers' orders. */
 export type PublicSandbox = {
+  /** Lets the browser ignore a copy older than the one it has. */
+  version: number;
   customer: Sandbox["customer"];
   orders: Order[];
   proposals: Proposal[];

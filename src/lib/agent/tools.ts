@@ -64,6 +64,8 @@ function propose(ctx: ToolContext, p: Omit<Proposal, "id" | "status" | "conversa
 type Tool<S extends z.ZodType> = {
   description: string;
   schema: S;
+  /** Adds something to the store (a pending request or a ticket), so it must run inside an atomic update. */
+  writes?: boolean;
   run: (args: z.infer<S>, ctx: ToolContext) => ToolOutcome;
 };
 const tool = <S extends z.ZodType>(t: Tool<S>) => t;
@@ -136,7 +138,9 @@ export const TOOLS = {
       item_ids: z.array(z.string()).min(1).describe('Item ids from get_order, e.g. ["1038-1"].'),
       reason: z.string().describe("The customer's reason, in a few words."),
     }),
-    run: ({ order_number, item_ids, reason }, ctx) => {
+    writes: true,
+    run: ({ order_number, item_ids: ids, reason }, ctx) => {
+      const item_ids = [...new Set(ids)];
       const order = myOrder(ctx.sb, order_number);
       if (!order) return notFound(order_number);
       const items = item_ids.map((id) => order.items.find((it) => it.id === id));
@@ -170,6 +174,7 @@ export const TOOLS = {
       new_size: z.string().describe("Size of the replacement (the current size if unchanged)."),
       reason: z.string().optional(),
     }),
+    writes: true,
     run: ({ order_number, item_id, new_color, new_size, reason }, ctx) => {
       const order = myOrder(ctx.sb, order_number);
       if (!order) return notFound(order_number);
@@ -197,6 +202,7 @@ export const TOOLS = {
   cancel_order: tool({
     description: "Ask to cancel an order that hasn't shipped. Shows the customer a Confirm button; nothing changes until they press it.",
     schema: z.object({ order_number: orderNumber, reason: z.string().optional() }),
+    writes: true,
     run: ({ order_number, reason }, ctx) => {
       const order = myOrder(ctx.sb, order_number);
       if (!order) return notFound(order_number);
@@ -218,6 +224,7 @@ export const TOOLS = {
       reason: z.enum(["customer_request", "damaged_or_wrong_item", "missing_package", "billing", "unresolved", "other"]),
       summary: z.string().describe("Two or three sentences a teammate can act on without reading the chat: order numbers, what's wrong, what was tried."),
     }),
+    writes: true,
     run: ({ reason, summary }, ctx) => {
       const ticket: Ticket = {
         id: shortId("T"),
@@ -246,6 +253,10 @@ export const FUNCTION_DECLARATIONS: FunctionDeclaration[] = Object.entries(TOOLS
   const hasParams = Object.keys((schema.properties as object) ?? {}).length > 0;
   return { name, description: t.description, ...(hasParams ? { parametersJsonSchema: schema } : {}) };
 });
+
+export function isWriteTool(name: string): boolean {
+  return Boolean((TOOLS[name as ToolName] as Tool<z.ZodType> | undefined)?.writes);
+}
 
 /** Runs one function call from the model, validating its arguments first. */
 export function runTool(name: string, rawArgs: unknown, ctx: ToolContext): ToolOutcome {

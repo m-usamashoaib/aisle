@@ -80,3 +80,17 @@ test("only unshipped orders can be cancelled, and cancelling restocks", () => {
   assert.equal(orderForAgent(myOrder(sb, "1045")!, NOW).status, "cancelled");
   assert.equal(applyCancel(sb, { orderNumber: "1045" }).ok, false);
 });
+
+test("an order in transit can be exchanged but not returned until it arrives", () => {
+  const sb = fresh();
+  const o = myOrder(sb, "1042")!;
+  assert.match(returnBlocker(o, o.items[0], NOW)!, /hasn't been delivered yet/);
+  assert.equal(exchangeBlocker(o, o.items[0], "Navy", "M", sb.stock, NOW), null);
+  assert.equal(applyReturn(sb, { orderNumber: "1042", itemIds: ["1042-1"], reason: "early" }, NOW).ok, false);
+});
+
+test("an item listed twice is refunded once", () => {
+  const res = applyReturn(fresh(), { orderNumber: "1038", itemIds: ["1038-1", "1038-1"], reason: "dup" }, NOW);
+  assert.equal(res.ok, true);
+  assert.match(res.message, /\$118 will be refunded/);
+});
